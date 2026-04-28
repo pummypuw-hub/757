@@ -1,18 +1,19 @@
 from typing import Optional, List, Dict, Any
 from pathlib import Path
 
-import sys
-sys.path.append(str(Path(__file__).parent.parent.parent.parent))
-
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QLineEdit, QComboBox, QTextEdit,
     QGroupBox, QFormLayout, QSpinBox, QCheckBox,
     QButtonGroup, QRadioButton, QSplitter, QMessageBox,
-    QDialog, QDialogButtonBox, QScrollArea, QFrame
+    QDialog, QDialogButtonBox, QScrollArea, QFrame,
+    QStackedWidget, QTabWidget
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFont
+
+import sys
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 
 from .base_page import BasePage
 from src.database.question_dao import QuestionDAO
@@ -35,8 +36,10 @@ class PracticePage(BasePage):
         self._setup_content()
     
     def _setup_content(self):
-        tabs = QWidget()
-        tabs_layout = QVBoxLayout(tabs)
+        tabs = QTabWidget()
+        
+        main_tab = QWidget()
+        main_layout = QVBoxLayout(main_tab)
         
         mode_group = QGroupBox("练习模式选择")
         mode_layout = QHBoxLayout(mode_group)
@@ -58,7 +61,7 @@ class PracticePage(BasePage):
         
         mode_layout.addStretch()
         
-        tabs_layout.addWidget(mode_group)
+        main_layout.addWidget(mode_group)
         
         settings_group = QGroupBox("练习设置")
         settings_layout = QFormLayout(settings_group)
@@ -91,7 +94,7 @@ class PracticePage(BasePage):
         start_btn.clicked.connect(self._start_practice)
         settings_layout.addRow(start_btn)
         
-        tabs_layout.addWidget(settings_group)
+        main_layout.addWidget(settings_group)
         
         stats_group = QGroupBox("练习统计")
         stats_layout = QFormLayout(stats_group)
@@ -113,16 +116,41 @@ class PracticePage(BasePage):
         clear_wrong_btn.clicked.connect(self._clear_wrong_questions)
         stats_layout.addRow(clear_wrong_btn)
         
-        tabs_layout.addWidget(stats_group)
+        main_layout.addWidget(stats_group)
         
-        tabs_layout.addStretch()
+        main_layout.addStretch()
         
-        self.content_layout.addWidget(tabs_layout)
+        tabs.addTab(main_tab, "🎯 练习设置")
+        
+        history_group = QGroupBox("最近练习记录")
+        history_layout = QVBoxLayout(history_group)
+        
+        self.history_table = QTableWidget()
+        self.history_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.history_table.setColumnCount(4)
+        self.history_table.setHorizontalHeaderLabels(["题目", "题型", "结果", "时间"])
+        
+        header = self.history_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        
+        self.history_table.setColumnWidth(1, 80)
+        self.history_table.setColumnWidth(2, 80)
+        self.history_table.setColumnWidth(3, 160)
+        
+        history_layout.addWidget(self.history_table)
+        
+        tabs.addTab(history_group, "📋 练习记录")
+        
+        self.content_layout.addWidget(tabs)
         
         self.refresh()
     
     def refresh(self):
         self._load_statistics()
+        self._load_history()
     
     def _load_statistics(self):
         try:
@@ -135,6 +163,39 @@ class PracticePage(BasePage):
             
         except Exception as e:
             print(f"加载统计数据失败: {e}")
+    
+    def _load_history(self):
+        try:
+            from src.database.database import Database
+            db = Database()
+            
+            sql = """
+                SELECT q.content, q.question_type, pr.is_correct, pr.practice_time
+                FROM practice_records pr
+                JOIN questions q ON pr.question_id = q.id
+                ORDER BY pr.practice_time DESC
+                LIMIT 50
+            """
+            
+            rows = db.query_all(sql)
+            
+            self.history_table.setRowCount(len(rows))
+            
+            for row_idx, row in enumerate(rows):
+                content_preview = row['content'][:40] + "..." if len(row['content']) > 40 else row['content']
+                self.history_table.setItem(row_idx, 0, QTableWidgetItem(content_preview))
+                self.history_table.setItem(row_idx, 1, QTableWidgetItem(
+                    QUESTION_TYPES.get(row['question_type'], row['question_type'])
+                ))
+                
+                result_item = QTableWidgetItem("✅ 正确" if row['is_correct'] else "❌ 错误")
+                result_item.setForeground(Qt.GlobalColor.darkGreen if row['is_correct'] else Qt.GlobalColor.red)
+                self.history_table.setItem(row_idx, 2, result_item)
+                
+                self.history_table.setItem(row_idx, 3, QTableWidgetItem(str(row['practice_time'])))
+                
+        except Exception as e:
+            print(f"加载练习记录失败: {e}")
     
     def _start_practice(self):
         question_count = self.question_count_spin.value()
@@ -207,9 +268,10 @@ class PracticeDialog(QDialog):
         self.questions = questions or []
         self.current_index: int = 0
         self.answers: Dict[int, Dict] = {}
+        self.submitted_questions: set = set()
         
         self.setWindowTitle("练习模式")
-        self.setMinimumSize(900, 700)
+        self.setMinimumSize(950, 750)
         
         self._setup_ui()
         
@@ -226,6 +288,10 @@ class PracticeDialog(QDialog):
         progress_layout.addWidget(self.progress_label)
         
         progress_layout.addStretch()
+        
+        self.status_label = QLabel("")
+        self.status_label.setStyleSheet("font-weight: bold;")
+        progress_layout.addWidget(self.status_label)
         
         layout.addLayout(progress_layout)
         
@@ -260,8 +326,6 @@ class PracticeDialog(QDialog):
         self.choice_button_group = QButtonGroup(self)
         self.choice_buttons: List[QRadioButton] = []
         
-        self.choice_widget.setLayout(choice_layout)
-        
         self.fill_widget = QWidget()
         fill_layout = QVBoxLayout(self.fill_widget)
         
@@ -274,8 +338,8 @@ class PracticeDialog(QDialog):
         
         fill_layout.addStretch()
         
-        self.answer_widget = QWidget()
-        answer_text_layout = QVBoxLayout(self.answer_widget)
+        self.answer_text_widget = QWidget()
+        answer_text_layout = QVBoxLayout(self.answer_text_widget)
         
         answer_text_label = QLabel("请输入答案（支持多行）：")
         answer_text_layout.addWidget(answer_text_label)
@@ -286,13 +350,37 @@ class PracticeDialog(QDialog):
         
         self.answer_input_widget.addWidget(self.choice_widget)
         self.answer_input_widget.addWidget(self.fill_widget)
-        self.answer_input_widget.addWidget(self.answer_widget)
+        self.answer_input_widget.addWidget(self.answer_text_widget)
         
         answer_layout.addWidget(self.answer_input_widget, stretch=1)
         
+        self.result_widget = QFrame()
+        self.result_widget.setStyleSheet("""
+            QFrame {
+                background-color: #FFF8E1;
+                border: 1px solid #FFE082;
+                border-radius: 5px;
+            }
+        """)
+        result_layout = QVBoxLayout(self.result_widget)
+        
+        result_title = QLabel("📊 提交结果")
+        result_title.setFont(QFont("Microsoft YaHei", 11, QFont.Weight.Bold))
+        result_layout.addWidget(result_title)
+        
+        self.result_label = QLabel("")
+        self.result_label.setStyleSheet("font-size: 14px;")
+        result_layout.addWidget(self.result_label)
+        
+        self.result_detail = LatexWidget()
+        result_layout.addWidget(self.result_detail, stretch=1)
+        
+        answer_layout.addWidget(self.result_widget)
+        self.result_widget.hide()
+        
         splitter.addWidget(answer_widget)
         
-        splitter.setSizes([400, 200])
+        splitter.setSizes([350, 350])
         
         layout.addWidget(splitter, stretch=1)
         
@@ -337,52 +425,90 @@ class PracticeDialog(QDialog):
         else:
             self.next_btn.setText("下一题 ➡️")
         
+        is_submitted = index in self.submitted_questions
+        
+        if is_submitted:
+            self.submit_btn.setEnabled(False)
+            self.submit_btn.setText("已提交")
+            self._show_submitted_result(index)
+        else:
+            self.submit_btn.setEnabled(True)
+            self.submit_btn.setText("✓ 提交答案")
+            self.result_widget.hide()
+            self.status_label.setText("")
+        
         self.question_display.set_question(question, show_answer=False, show_analysis=False)
         
         q_type = question['question_type']
         
-        for btn in self.choice_buttons:
-            btn.setParent(None)
-        self.choice_buttons.clear()
-        
-        for i in range(self.choice_button_group.buttons()):
-            pass
+        self._clear_choice_buttons()
         
         if q_type == 'choice':
             self.answer_input_widget.setCurrentWidget(self.choice_widget)
+            self._setup_choice_buttons(question)
             
-            options = question.get('options') or []
-            
-            for i, option in enumerate(options):
-                label = chr(65 + i)
-                btn = QRadioButton(f"{label}. {option}")
-                btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                self.choice_button_group.addButton(btn, i)
-                self.choice_widget.layout().addWidget(btn)
-                self.choice_buttons.append(btn)
-            
-            self.choice_widget.layout().addStretch()
-            
-            if self.current_index in self.answers:
-                ans = self.answers[self.current_index].get('answer', -1)
-                if 0 <= ans < len(self.choice_buttons):
-                    self.choice_buttons[ans].setChecked(True)
+            if index in self.answers:
+                ans = self.answers[index].get('answer', '')
+                self._restore_choice_answer(ans)
         
         elif q_type == 'fill':
             self.answer_input_widget.setCurrentWidget(self.fill_widget)
             
-            if self.current_index in self.answers:
-                self.fill_answer_edit.setText(self.answers[self.current_index].get('answer', ''))
+            if index in self.answers:
+                self.fill_answer_edit.setText(self.answers[index].get('answer', ''))
             else:
                 self.fill_answer_edit.clear()
         
         else:
-            self.answer_input_widget.setCurrentWidget(self.answer_widget)
+            self.answer_input_widget.setCurrentWidget(self.answer_text_widget)
             
-            if self.current_index in self.answers:
-                self.answer_text_edit.setPlainText(self.answers[self.current_index].get('answer', ''))
+            if index in self.answers:
+                self.answer_text_edit.setPlainText(self.answers[index].get('answer', ''))
             else:
                 self.answer_text_edit.clear()
+    
+    def _clear_choice_buttons(self):
+        while self.choice_button_group.buttons():
+            btn = self.choice_button_group.buttons()[0]
+            self.choice_button_group.removeButton(btn)
+            btn.setParent(None)
+            btn.deleteLater()
+        
+        self.choice_buttons.clear()
+    
+    def _setup_choice_buttons(self, question: Dict[str, Any]):
+        options = question.get('options') or []
+        
+        layout = self.choice_widget.layout()
+        
+        while layout.count() > 0:
+            item = layout.takeAt(0)
+            if item.widget():
+                item.widget().setParent(None)
+        
+        self.choice_buttons.clear()
+        
+        for i, option in enumerate(options):
+            label = chr(65 + i)
+            btn = QRadioButton(f"{label}. {option}")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.choice_button_group.addButton(btn, i)
+            layout.addWidget(btn)
+            self.choice_buttons.append(btn)
+        
+        layout.addStretch()
+    
+    def _restore_choice_answer(self, answer: str):
+        if not answer:
+            return
+        
+        answer_char = answer.upper()
+        
+        for btn in self.choice_buttons:
+            btn_text = btn.text()
+            if btn_text.startswith(answer_char + '.'):
+                btn.setChecked(True)
+                break
     
     def _get_current_answer(self) -> str:
         question = self.questions[self.current_index]
@@ -391,8 +517,9 @@ class PracticeDialog(QDialog):
         if q_type == 'choice':
             checked_btn = self.choice_button_group.checkedButton()
             if checked_btn:
-                idx = self.choice_button_group.id(checked_btn)
-                return chr(65 + idx)
+                btn_text = checked_btn.text()
+                if '.' in btn_text:
+                    return btn_text.split('.')[0].strip()
             return ""
         
         elif q_type == 'fill':
@@ -417,15 +544,71 @@ class PracticeDialog(QDialog):
             'question_id': question['id'],
             'answer': user_answer,
             'correct_answer': correct_answer,
-            'is_correct': is_correct
+            'is_correct': is_correct,
+            'analysis': question.get('analysis', '')
         }
         
-        result_text = "✅ 回答正确！" if is_correct else "❌ 回答错误"
-        msg = f"{result_text}\n\n您的答案: {user_answer}\n正确答案: {correct_answer}"
+        self.submitted_questions.add(self.current_index)
         
-        self._show_message_box(msg, "提交结果", "information")
+        self.submit_btn.setEnabled(False)
+        self.submit_btn.setText("已提交")
+        
+        self._show_submitted_result(self.current_index)
+    
+    def _show_submitted_result(self, index: int):
+        if index not in self.answers:
+            return
+        
+        answer_data = self.answers[index]
+        is_correct = answer_data.get('is_correct', False)
+        user_answer = answer_data.get('answer', '')
+        correct_answer = answer_data.get('correct_answer', '')
+        analysis = answer_data.get('analysis', '')
+        
+        if is_correct:
+            self.status_label.setText("✅ 回答正确")
+            self.status_label.setStyleSheet("color: #388E3C; font-weight: bold;")
+            self.result_widget.setStyleSheet("""
+                QFrame {
+                    background-color: #E8F5E9;
+                    border: 1px solid #A5D6A7;
+                    border-radius: 5px;
+                }
+            """)
+        else:
+            self.status_label.setText("❌ 回答错误")
+            self.status_label.setStyleSheet("color: #F44336; font-weight: bold;")
+            self.result_widget.setStyleSheet("""
+                QFrame {
+                    background-color: #FFEBEE;
+                    border: 1px solid #FFCDD2;
+                    border-radius: 5px;
+                }
+            """)
+        
+        self.result_label.setText(f"您的答案: {user_answer} | 正确答案: {correct_answer}")
+        
+        html_content = ""
+        if analysis:
+            html_content = f"""
+            <div style="font-family: 'Microsoft YaHei', sans-serif; padding: 10px;">
+                <h4 style="color: #FF9800; margin-top: 0;">题目解析:</h4>
+                <div style="font-size: 14px; line-height: 1.8;">
+                    {analysis}
+                </div>
+            </div>
+            """
+            self.result_detail.set_content(html_content)
+            self.result_detail.setVisible(True)
+        else:
+            self.result_detail.setVisible(False)
+        
+        self.result_widget.show()
     
     def _check_answer(self, user_answer: str, correct_answer: str, q_type: str) -> bool:
+        if not user_answer or not correct_answer:
+            return False
+        
         user = user_answer.strip().lower()
         correct = correct_answer.strip().lower()
         
@@ -446,7 +629,7 @@ class PracticeDialog(QDialog):
     
     def _finish_practice(self):
         reply = self._show_message_box(
-            "确定要结束练习吗？未提交的答案将不会保存。",
+            "确定要结束练习吗？已提交的答案将保存。",
             "确认结束",
             "question"
         )
@@ -456,8 +639,6 @@ class PracticeDialog(QDialog):
             self._show_result()
     
     def _save_answers(self):
-        from src.database.practice_dao import PracticeDAO
-        
         practice_dao = PracticeDAO()
         
         for idx, answer_data in self.answers.items():
@@ -513,7 +694,7 @@ class PracticeResultDialog(QDialog):
         self.questions = questions or []
         
         self.setWindowTitle("练习结果")
-        self.setMinimumSize(700, 500)
+        self.setMinimumSize(750, 600)
         
         self._setup_ui()
     
@@ -546,7 +727,8 @@ class PracticeResultDialog(QDialog):
         accuracy = self.correct / self.answered * 100 if self.answered > 0 else 0
         stats_layout.addWidget(QLabel("正确率:"), 2, 0)
         accuracy_label = QLabel(f"{accuracy:.1f}%")
-        accuracy_label.setStyleSheet(f"font-size: 24px; font-weight: bold; color: {'#388E3C' if accuracy >= 60 else '#F44336'};")
+        accuracy_color = '#388E3C' if accuracy >= 60 else '#F44336'
+        accuracy_label.setStyleSheet(f"font-size: 28px; font-weight: bold; color: {accuracy_color};")
         stats_layout.addWidget(accuracy_label, 2, 1, 1, 3)
         
         layout.addWidget(stats_group)
@@ -560,24 +742,28 @@ class PracticeResultDialog(QDialog):
             
             html_content = """
             <style>
-                body { font-family: 'Microsoft YaHei', sans-serif; padding: 10px; }
-                .wrong-item { margin-bottom: 20px; padding: 15px; border: 1px solid #FFCDD2; border-radius: 5px; background-color: #FFEBEE; }
-                .question { font-weight: bold; margin-bottom: 10px; }
-                .user-answer { color: #F44336; }
-                .correct-answer { color: #388E3C; }
+                body { font-family: 'Microsoft YaHei', sans-serif; padding: 15px; }
+                .wrong-item { margin-bottom: 20px; padding: 15px; border: 1px solid #FFCDD2; border-radius: 8px; background-color: #FFEBEE; }
+                .question { font-weight: bold; margin-bottom: 10px; color: #333; }
+                .user-answer { color: #F44336; font-weight: 500; }
+                .correct-answer { color: #388E3C; font-weight: 500; }
+                .analysis { color: #FF9800; font-style: italic; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #FFE082; }
             </style>
             <body>
+            <h3 style="color: #F44336; margin-top: 0;">以下是您答错的题目：</h3>
             """
             
             for idx, answer_data in self.answers.items():
                 if not answer_data.get('is_correct', False):
                     question = self.questions[idx] if idx < len(self.questions) else None
                     if question:
+                        analysis = answer_data.get('analysis', '') or question.get('analysis', '')
                         html_content += f"""
                         <div class="wrong-item">
-                            <div class="question">第 {idx + 1} 题: {question['content'][:50]}...</div>
-                            <p class="user-answer">❌ 您的答案: {answer_data.get('answer', '')}</p>
+                            <div class="question">📝 第 {idx + 1} 题: {question['content'][:80]}...</div>
+                            <p class="user-answer">❌ 您的答案: {answer_data.get('answer', '未作答')}</p>
                             <p class="correct-answer">✅ 正确答案: {answer_data.get('correct_answer', '')}</p>
+                            {f'<p class="analysis">💡 解析: {analysis}</p>' if analysis else ''}
                         </div>
                         """
             
@@ -587,6 +773,26 @@ class PracticeResultDialog(QDialog):
             wrong_layout.addWidget(wrong_text)
             
             layout.addWidget(wrong_group, stretch=1)
+        
+        encouragement = ""
+        if accuracy >= 80:
+            encouragement = "🎉 太棒了！你的正确率很高，继续保持！"
+        elif accuracy >= 60:
+            encouragement = "💪 不错！多练习错题会更好。"
+        else:
+            encouragement = "📚 需要加强练习！建议多复习基础知识。"
+        
+        encouragement_label = QLabel(encouragement)
+        encouragement_label.setStyleSheet("""
+            font-size: 14px; 
+            font-weight: bold; 
+            color: #1976D2; 
+            background-color: #E3F2FD; 
+            padding: 15px; 
+            border-radius: 5px;
+        """)
+        encouragement_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(encouragement_label)
         
         close_btn = QPushButton("关闭")
         close_btn.setObjectName("primaryButton")

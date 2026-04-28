@@ -1,0 +1,6 @@
+2026-04-28 10:54:20 - __main__ - INFO - 高中数学题库管理系统启动中...
+2026-04-28 10:54:20 - src.database.database - INFO - 开始初始化数据库...
+2026-04-28 10:54:20 - src.database.database - INFO - 数据库表创建完成
+2026-04-28 10:54:20 - src.database.database - INFO - 分类数据已存在，跳过初始化
+2026-04-28 10:54:20 - src.database.database - INFO - 数据库初始化完成
+2026-04-28 10:54:21 - __main__ - INFO - 系统启动成功
