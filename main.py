@@ -1,9 +1,16 @@
 import sys
+import logging
+from pathlib import Path
+
+project_root = Path(__file__).parent
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt
-from src.ui.main_window import MainWindow
+
 from src.utils.logger import setup_logger
-import logging
+from src.ui.main_window import MainWindow
 
 
 def main():
@@ -23,6 +30,8 @@ def main():
         sys.exit(app.exec())
     except Exception as e:
         logger.error(f"系统启动失败: {str(e)}", exc_info=True)
+        import traceback
+        traceback.print_exc()
         sys.exit(1)
 
 
